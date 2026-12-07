@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""
+Hotkey voice dictation for Linux (GNOME / Wayland or X11), English and Bangla.
+
+  dictate.py daemon      - keep the speech models loaded, wait for commands
+  dictate.py toggle      - start recording English; run again to stop, transcribe and type
+  dictate.py toggle-bn   - same, in Bangla
+  dictate.py cancel      - stop recording and throw the audio away
+
+Bind the toggle commands to keyboard shortcuts (see install.sh).
+The text goes into whatever window/field currently has the cursor.
+"""
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ---------------------------------------------------------------- settings
+# Each profile: (Whisper model, language code)
+PROFILES = {
+    "en": (os.environ.get("DICTATE_MODEL", "small.en"), os.environ.get("DICTATE_LANGUAGE", "en")),
+    "bn": (os.environ.get("DICTATE_BN_MODEL", "SayedShaun/bengali-whisper-medium-ct2"), "bn"),
+}
+# Correction: "claude" (needs ANTHROPIC_API_KEY), "ollama" (local), or "none"
+CORRECT = os.environ.get("DICTATE_CORRECT", "auto")
+CLAUDE_MODEL = os.environ.get("DICTATE_CLAUDE_MODEL", "claude-opus-5-5")
+OLLAMA_MODEL = os.environ.get("DICTATE_OLLAMA_MODEL", "qwen3.5:9b")
+# Bangla model writes no punctuation: add it with a local Ollama model ("none" to turn off)
+PUNCTUATE_BN = os.environ.get("DICTATE_PUNCTUATE_BN", "ollama")
+OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
+# A punctuated example nudges Whisper to write full sentences.
+PROMPTS = {
+    "en": "Hello. This is a note, written in full sentences. Is it clear? Yes, it is.",
+    # no "bn" prompt: the Bangla model breaks with one (outputs a single word)
+}
+PUNCTUATE_PROMPT = (
+    "Add punctuation to this dictated text. Bangla sentences end with । and use , ? ! "
+    "as needed; English parts use normal punctuation and capitalisation. Do not change, "
+    "translate, add or remove any words. Reply with the punctuated text only."
+)
+SAMPLE_RATE = 16000
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dictate.sock")
+
+CORRECTION_PROMPT = (
+    "You clean up speech-to-text dictation. Fix misheard words, punctuation, "
+    "capitalisation and obvious grammar slips, and drop filler words (um, uh, like). "
+    "Keep the speaker's language, script, wording and meaning; do not translate, add, "
+    "answer or summarise anything. Reply with the corrected text only."
+)
+
+
+def notify(msg, urgent=False):
+    print(msg, flush=True)
+    subprocess.run(
+        ["notify-send", "-a", "Dictation", "-t", "1500", "-h", "string:x-canonical-private-synchronous:dictate"]
+        + (["-u", "critical"] if urgent else [])
+        + ["🎙 Dictation", msg],
+        check=False,
+    )
+
+
+def beep(name):
+    path = f"/usr/share/sounds/freedesktop/stereo/{name}.oga"
+    if os.path.exists(path):
+        try:
+            subprocess.Popen(["pw-play", path], stderr=subprocess.DEVNULL)
+        except FileNotFoundError:
+            pass
+
+
+# ---------------------------------------------------------------- punctuation / correction
+def _letters(text):
+    import unicodedata
+    return "".join(c.lower() for c in text if unicodedata.category(c)[0] in "LMN")
+
+
+def ollama(prompt, system, timeout=60):
+    import json
+    import urllib.request
+
+    body = json.dumps({
+        "model": OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "30m",
+        "options": {"temperature": 0}, "system": system, "prompt": prompt,
+    }).encode()
+    req = urllib.request.Request(OLLAMA_URL, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r).get("response", "").strip()
+
+
+def warm_ollama():
+    """Load the Ollama model into memory while the user is still speaking."""
+    import json
+    import urllib.request
+
+    def go():
+        try:
+            body = json.dumps({"model": OLLAMA_MODEL, "keep_alive": "30m"}).encode()
+            urllib.request.urlopen(urllib.request.Request(
+                OLLAMA_URL, body, {"Content-Type": "application/json"}), timeout=120).read()
+        except Exception:
+            pass
+    threading.Thread(target=go, daemon=True).start()
+
+
+def punctuate(text):
+    """Add punctuation only; keep the original if the model changed any words."""
+    if PUNCTUATE_BN == "none" or not text.strip():
+        return text
+    try:
+        out = ollama(text, PUNCTUATE_PROMPT)
+    except Exception as e:
+        print(f"punctuation failed: {e}", file=sys.stderr)
+        return text
+    if out and _letters(out) == _letters(text):
+        return out
+    print(f"punctuation changed words, ignored: {out}", file=sys.stderr)
+    return text
+
+
+def correct_text(text):
+    mode = CORRECT
+    if mode == "auto":
+        mode = "claude" if os.environ.get("ANTHROPIC_API_KEY") else "none"
+    if mode == "none" or not text.strip():
+        return text
+    try:
+        if mode == "claude":
+            import anthropic
+
+            client = anthropic.Anthropic()
+            resp = client.beta.messages.create(
+                model=CLAUDE_MODEL,
+                max_tokens=4096,
+                output_config={"effort": "low"},
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                system=CORRECTION_PROMPT,
+                messages=[{"role": "user", "content": text}],
+            )
+            if resp.stop_reason == "refusal":
+                return text
+            out = "".join(b.text for b in resp.content if b.type == "text").strip()
+            return out or text
+        if mode == "ollama":
+            return ollama(text, CORRECTION_PROMPT) or text
+    except Exception as e:  # never lose the dictation because correction failed
+        print(f"correction failed ({mode}): {e}", file=sys.stderr)
+    return text
+
+
+# ---------------------------------------------------------------- typing
+def paste_text(text):
+    """For non-English script: put text on the clipboard, then press Ctrl+V."""
+    helper = subprocess.Popen(["/usr/bin/python3", os.path.join(HERE, "clip_set.py"), "30"],
+                              stdin=subprocess.PIPE, start_new_session=True)
+    helper.stdin.write(text.encode())
+    helper.stdin.close()
+    time.sleep(0.4)  # let the clipboard owner come up
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        subprocess.run(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"], check=False)  # Ctrl+V
+    else:
+        subprocess.run(["xdotool", "key", "ctrl+v"], check=False)
+
+
+def type_text(text):
+    if not text:
+        return
+    if not text.isascii():
+        paste_text(text)
+    elif os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        subprocess.run(["ydotool", "type", "--key-delay", "3", "--", text], check=False)
+    else:
+        subprocess.run(["xdotool", "type", "--delay", "3", "--", text], check=False)
+
+
+def save_last(audio):
+    """Keep the last recording (private, overwritten each time) to help debugging."""
+    import wave
+
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dictate-last.wav")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+    os.chmod(path, 0o600)
+
+
+# ---------------------------------------------------------------- daemon
+class Dictation:
+    def __init__(self):
+        self.models = {}
+        self.lock = threading.Lock()
+        self.stream = None
+        self.chunks = []
+        self.profile = "en"
+        self._load("en")
+        print("ready", flush=True)
+        # Load the other languages in the background so the first use is quick.
+        for p in PROFILES:
+            if p != "en":
+                threading.Thread(target=self._load, args=(p,), daemon=True).start()
+
+    def _load(self, profile):
+        if profile not in self.models:
+            from faster_whisper import WhisperModel
+
+            name = PROFILES[profile][0]
+            print(f"loading [{profile}] model '{name}' ...", flush=True)
+            self.models[profile] = WhisperModel(name, device="cpu", compute_type="int8",
+                                                 cpu_threads=int(os.environ.get("DICTATE_THREADS", "4")))  # 4 = real cores; 8 was slower
+            print(f"[{profile}] model ready", flush=True)
+        return self.models[profile]
+
+    def _callback(self, indata, frames, t, status):
+        self.chunks.append(indata[:, 0].copy())
+
+    def start(self, profile):
+        import sounddevice as sd
+
+        self.profile = profile
+        self.chunks = []
+        self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                                     callback=self._callback)
+        self.stream.start()
+        if profile == "bn" and PUNCTUATE_BN == "ollama":
+            warm_ollama()
+        beep("device-added")
+        label = "বাংলা" if profile == "bn" else "English"
+        notify(f"Listening ({label})… press the hotkey again to finish")
+
+    def stop(self, keep=True):
+        self.stream.stop()
+        self.stream.close()
+        self.stream = None
+        beep("device-removed")
+        audio = np.concatenate(self.chunks) if self.chunks else np.zeros(0, np.float32)
+        self.chunks = []
+        if not keep:
+            notify("Cancelled")
+            return
+        if len(audio) < SAMPLE_RATE * 0.3:
+            notify("Too short, nothing typed")
+            return
+        save_last(audio)
+        notify("Transcribing…")
+        t0 = time.time()
+        model = self._load(self.profile)
+        segments, _ = model.transcribe(audio, language=PROFILES[self.profile][1], beam_size=5,
+                                       vad_filter=True, condition_on_previous_text=False,
+                                       without_timestamps=True, initial_prompt=PROMPTS.get(self.profile))
+        raw = " ".join(s.text.strip() for s in segments).strip()
+        # drop stray vowel signs / marks the model sometimes emits at the very start
+        import unicodedata
+        while raw and unicodedata.category(raw[0]).startswith("M"):
+            raw = raw[1:].lstrip()
+        print(f"raw [{self.profile}] ({time.time() - t0:.1f}s): {raw}", flush=True)
+        text = raw
+        uses_correction = CORRECT == "claude" or (CORRECT == "auto" and os.environ.get("ANTHROPIC_API_KEY")) \
+            or CORRECT == "ollama"
+        if self.profile == "bn" and not uses_correction:
+            t1 = time.time()
+            text = punctuate(raw)
+            print(f"punctuated ({time.time() - t1:.1f}s): {text}", flush=True)
+        text = correct_text(text)
+        if text != raw:
+            print(f"corrected: {text}", flush=True)
+        type_text(text)
+
+    def handle(self, cmd):
+        with self.lock:
+            if cmd.startswith("toggle"):
+                if self.stream is None:
+                    self.start("bn" if cmd == "toggle-bn" else "en")
+                else:  # either hotkey stops; the language chosen at start is used
+                    threading.Thread(target=self._finish, daemon=True).start()
+            elif cmd == "cancel" and self.stream is not None:
+                self.stop(keep=False)
+
+    def _finish(self):
+        try:
+            self.stop(keep=True)
+        except Exception as e:
+            notify(f"Error: {e}", urgent=True)
+
+
+def run_daemon():
+    d = Dictation()
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    srv.bind(SOCK)
+    os.chmod(SOCK, 0o600)
+    while True:
+        cmd = srv.recv(64).decode().strip()
+        try:
+            d.handle(cmd)
+        except Exception as e:
+            notify(f"Error: {e}", urgent=True)
+
+
+def send(cmd):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        s.sendto(cmd.encode(), SOCK)
+    except (FileNotFoundError, ConnectionRefusedError):
+        notify("Dictation daemon is not running (systemctl --user start dictate)", urgent=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else "toggle"
+    if arg == "daemon":
+        run_daemon()
+    elif arg in ("toggle", "toggle-bn", "cancel"):
+        send(arg)
+    else:
+        print(__doc__)
