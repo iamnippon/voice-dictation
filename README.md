@@ -19,7 +19,7 @@ Press a hotkey, speak, and press it again. Your words are typed wherever your cu
 Works on **Ubuntu 24.04+ / Debian 13+** with GNOME (Wayland or X11).
 
 ```bash
-git clone https://github.com/itmindsetbd-tech/voice-dictation.git
+git clone https://github.com/iamnippon/voice-dictation.git
 cd voice-dictation
 ./install.sh
 ```
