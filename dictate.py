@@ -30,7 +30,7 @@ PROFILES = {
 # Everything runs locally and free: no API keys, no cloud.
 # Optional extra cleanup with the local Ollama model: "ollama" or "none"
 CORRECT = os.environ.get("DICTATE_CORRECT", "none")
-OLLAMA_MODEL = os.environ.get("DICTATE_OLLAMA_MODEL", "qwen3.5:9b")
+OLLAMA_MODEL = os.environ.get("DICTATE_OLLAMA_MODEL", "qwen3.5:2b")
 # Bangla model writes no punctuation: add it with a local Ollama model ("none" to turn off)
 PUNCTUATE_BN = os.environ.get("DICTATE_PUNCTUATE_BN", "ollama")
 OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
@@ -109,7 +109,13 @@ def warm_ollama():
 
     def go():
         try:
-            body = json.dumps({"model": OLLAMA_MODEL, "keep_alive": "30m"}).encode()
+            # A real tiny generation (not just a load): it pages the model weights
+            # into RAM and caches the system prompt, so the real call is ~3x faster.
+            body = json.dumps({
+                "model": OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "30m",
+                "options": {"temperature": 0, "num_predict": 2},
+                "system": PUNCTUATE_PROMPT, "prompt": "আমি ভালো আছি",
+            }).encode()
             urllib.request.urlopen(urllib.request.Request(
                 OLLAMA_URL, body, {"Content-Type": "application/json"}), timeout=120).read()
         except Exception:

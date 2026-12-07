@@ -18,7 +18,7 @@ problems with the table at the bottom. Explain things simply: the user may not b
 ## 1. Check the computer
 
 Minimum: Ubuntu 24.04+/Debian 13+ 64-bit (x86_64), 4 CPU cores, 4 GB RAM, 2 GB free disk, a microphone.
-Bangla punctuation: 8 GB RAM (qwen3.5:4b) or 14 GB+ (qwen3.5:9b), plus 4–7 GB disk.
+Bangla punctuation: 8 GB RAM (qwen3.5:2b), plus 3 GB disk.
 
 ```bash
 cat /etc/os-release | head -2          # want Ubuntu 24.04+ or Debian 13+
@@ -46,7 +46,8 @@ The installer:
    log back in", the user must do that before dictation can type anything.**
 3. creates `.venv` and installs `requirements.txt`
 4. installs **Ollama** and a free local model for Bangla punctuation, sized to the RAM:
-   14 GB or more → `qwen3.5:9b`, 7 GB or more → `qwen3.5:4b`, less → punctuation off
+   6 GB or more → `qwen3.5:2b` (fast), less → punctuation off.
+   Bigger models (`qwen3.5:4b`, `qwen3.5:9b`) punctuate slightly better but are 2–3x slower on a CPU
 5. asks for an optional free Groq key (press Enter to skip = offline only)
 6. starts the user service `dictate` and adds GNOME hotkeys:
    **Super+Alt+D** for English, **Super+Alt+B** for Bangla
@@ -102,7 +103,7 @@ All settings live in `~/.config/dictate.env` (one `KEY=value` per line). After a
 | English works, Bangla shows nothing | Bangla is pasted with Ctrl+V; terminals need Ctrl+Shift+V, so test in a browser or editor. Check `/usr/bin/python3 -c "import gi"` works (package `python3-gi`) |
 | Text is wrong or empty | Check the microphone and its volume in Sound settings. Listen to the last recording: `pw-play $XDG_RUNTIME_DIR/dictate-last.wav` |
 | Bangla has no । ? , | `systemctl is-active ollama`; `ollama list` shows the model in `DICTATE_OLLAMA_MODEL`; otherwise run `./install.sh` again |
-| Bangla is slow (~10 s) | Normal offline on a laptop CPU. Faster: add a free Groq key (online), or set `DICTATE_PUNCTUATE_BN=none` |
+| Bangla is slow (over ~8 s) | Check `DICTATE_OLLAMA_MODEL=qwen3.5:2b` (bigger models are 2–3x slower). Faster still: add a free Groq key (online), or set `DICTATE_PUNCTUATE_BN=none` |
 | Log shows `online failed, using offline: HTTP Error 401` | The Groq key is wrong or revoked: the user makes a new one and runs `./install.sh` again (or edits `~/.config/dictate.env`) |
 | Log shows `HTTP Error 429` | Free Groq limit reached (roughly 2,000 a day); it falls back to offline automatically |
 | Model download fails | Internet / Hugging Face blocked: retry later, or set `HF_ENDPOINT=https://hf-mirror.com` in `~/.config/dictate.env` |

@@ -83,10 +83,14 @@ get_env() { grep -s "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
 
 say "Free local AI for Bangla punctuation (Ollama)"
 OLLAMA_MODEL="$(get_env DICTATE_OLLAMA_MODEL)"
+if [[ "$OLLAMA_MODEL" == "qwen3.5:9b" ]]; then
+  # Old default: about 3x slower on a laptop CPU for the same punctuation.
+  echo "Switching Bangla punctuation from qwen3.5:9b to the faster qwen3.5:2b."
+  OLLAMA_MODEL=""
+fi
 if [[ -z "$OLLAMA_MODEL" ]]; then
   RAM_GB=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
-  if   (( RAM_GB >= 14 )); then OLLAMA_MODEL="qwen3.5:9b"   # best Bangla, ~6.6 GB
-  elif (( RAM_GB >= 7 ));  then OLLAMA_MODEL="qwen3.5:4b"   # lighter, ~3 GB
+  if (( RAM_GB >= 6 )); then OLLAMA_MODEL="qwen3.5:2b"   # fast, ~2.7 GB
   else OLLAMA_MODEL=""; fi
   echo "Your computer has ${RAM_GB} GB RAM."
 fi

@@ -16,8 +16,8 @@
 |---|---|---|
 | **System** | Ubuntu 24.04 or Debian 13 (64-bit) | Ubuntu 24.04+ with the normal GNOME desktop |
 | **Processor** | 64-bit Intel or AMD, 4 cores | Intel Core i5 / AMD Ryzen 5 or better |
-| **Memory (RAM)** | 4 GB: English, and Bangla without punctuation | **8 GB** for Bangla punctuation · **16 GB** for the best Bangla punctuation |
-| **Free disk space** | 2 GB | 9 GB (with Bangla punctuation) |
+| **Memory (RAM)** | 4 GB: English, and Bangla without punctuation | **8 GB** for Bangla punctuation |
+| **Free disk space** | 2 GB | 5 GB (with Bangla punctuation) |
 | **Other** | A microphone and internet (for installing) | — |
 | **Graphics card** | Not needed | Not needed |
 
@@ -121,8 +121,8 @@ Edit `~/.config/dictate.env`, then run `systemctl --user restart dictate`:
 | `GROQ_API_KEY` | (empty) | Your free key; turns on online mode |
 | `DICTATE_MODE` | `auto` | `auto`, `online` or `offline` |
 | `DICTATE_MODEL` | `small.en` | Offline English model (`base.en` is faster, `medium.en` more accurate) |
-| `DICTATE_PUNCTUATE_BN` | `ollama` | `none` turns off Bangla punctuation (about 5 s faster) |
-| `DICTATE_OLLAMA_MODEL` | set by installer | Local AI for punctuation |
+| `DICTATE_PUNCTUATE_BN` | `ollama` | `none` turns off Bangla punctuation (about 2–4 s faster) |
+| `DICTATE_OLLAMA_MODEL` | `qwen3.5:2b` | Local AI for punctuation. `qwen3.5:4b`/`9b` are a bit better but 2–3x slower |
 | `DICTATE_THREADS` | `4` | CPU threads; use your number of *physical* cores |
 
 **How it works:** a small background program (`dictate.py`) keeps the speech models ready. The first press records the microphone and the second stops it. The recording is turned into text by [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on your computer (English: Whisper small.en; Bangla: a Whisper model fine-tuned on Bangla from the BengaliAI speech competition), or by Groq's free Whisper large-v3 online. Bangla then gets punctuation from a local Ollama model, which may only add punctuation, never change your words.
