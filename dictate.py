@@ -27,9 +27,9 @@ PROFILES = {
     "en": (os.environ.get("DICTATE_MODEL", "small.en"), os.environ.get("DICTATE_LANGUAGE", "en")),
     "bn": (os.environ.get("DICTATE_BN_MODEL", "SayedShaun/bengali-whisper-medium-ct2"), "bn"),
 }
-# Correction: "claude" (needs ANTHROPIC_API_KEY), "ollama" (local), or "none"
-CORRECT = os.environ.get("DICTATE_CORRECT", "auto")
-CLAUDE_MODEL = os.environ.get("DICTATE_CLAUDE_MODEL", "claude-opus-5-5")
+# Everything runs locally and free: no API keys, no cloud.
+# Optional extra cleanup with the local Ollama model: "ollama" or "none"
+CORRECT = os.environ.get("DICTATE_CORRECT", "none")
 OLLAMA_MODEL = os.environ.get("DICTATE_OLLAMA_MODEL", "qwen3.5:9b")
 # Bangla model writes no punctuation: add it with a local Ollama model ("none" to turn off)
 PUNCTUATE_BN = os.environ.get("DICTATE_PUNCTUATE_BN", "ollama")
@@ -44,6 +44,15 @@ PUNCTUATE_PROMPT = (
     "as needed; English parts use normal punctuation and capitalisation. Do not change, "
     "translate, add or remove any words. Reply with the punctuated text only."
 )
+# Optional free ONLINE mode: each user makes their own free key at https://console.groq.com/keys
+# and keeps it in ~/.config/dictate.env (never in this repo). Falls back to offline on any error.
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+MODE = os.environ.get("DICTATE_MODE", "auto")  # auto (online if a key is set), online, offline
+ONLINE = MODE == "online" or (MODE == "auto" and bool(GROQ_API_KEY))
+GROQ_MODELS = {
+    "en": os.environ.get("DICTATE_GROQ_MODEL", "whisper-large-v3-turbo"),
+    "bn": os.environ.get("DICTATE_GROQ_BN_MODEL", "whisper-large-v3"),
+}
 SAMPLE_RATE = 16000
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dictate.sock")
 
@@ -124,34 +133,51 @@ def punctuate(text):
 
 
 def correct_text(text):
-    mode = CORRECT
-    if mode == "auto":
-        mode = "claude" if os.environ.get("ANTHROPIC_API_KEY") else "none"
-    if mode == "none" or not text.strip():
+    if CORRECT != "ollama" or not text.strip():
         return text
     try:
-        if mode == "claude":
-            import anthropic
-
-            client = anthropic.Anthropic()
-            resp = client.beta.messages.create(
-                model=CLAUDE_MODEL,
-                max_tokens=4096,
-                output_config={"effort": "low"},
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                system=CORRECTION_PROMPT,
-                messages=[{"role": "user", "content": text}],
-            )
-            if resp.stop_reason == "refusal":
-                return text
-            out = "".join(b.text for b in resp.content if b.type == "text").strip()
-            return out or text
-        if mode == "ollama":
-            return ollama(text, CORRECTION_PROMPT) or text
+        return ollama(text, CORRECTION_PROMPT) or text
     except Exception as e:  # never lose the dictation because correction failed
-        print(f"correction failed ({mode}): {e}", file=sys.stderr)
+        print(f"correction failed: {e}", file=sys.stderr)
     return text
+
+
+# ---------------------------------------------------------------- online (Groq, free key)
+def wav_bytes(audio):
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+    return buf.getvalue()
+
+
+def transcribe_online(audio, profile):
+    import json
+    import urllib.request
+    import uuid
+
+    fields = {"model": GROQ_MODELS[profile], "language": PROFILES[profile][1],
+              "response_format": "json", "temperature": "0"}
+    if PROMPTS.get(profile):
+        fields["prompt"] = PROMPTS[profile]
+    boundary = uuid.uuid4().hex
+    parts = []
+    for k, v in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
+                 f"Content-Type: audio/wav\r\n\r\n".encode() + wav_bytes(audio) + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/audio/transcriptions", b"".join(parts),
+        {"Authorization": f"Bearer {GROQ_API_KEY}", "User-Agent": "voice-dictation",
+         "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r).get("text", "").strip()
 
 
 # ---------------------------------------------------------------- typing
@@ -229,7 +255,7 @@ class Dictation:
         self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
                                      callback=self._callback)
         self.stream.start()
-        if profile == "bn" and PUNCTUATE_BN == "ollama":
+        if profile == "bn" and PUNCTUATE_BN == "ollama" and not ONLINE:
             warm_ollama()
         beep("device-added")
         label = "বাংলা" if profile == "bn" else "English"
@@ -251,20 +277,26 @@ class Dictation:
         save_last(audio)
         notify("Transcribing…")
         t0 = time.time()
-        model = self._load(self.profile)
-        segments, _ = model.transcribe(audio, language=PROFILES[self.profile][1], beam_size=5,
-                                       vad_filter=True, condition_on_previous_text=False,
-                                       without_timestamps=True, initial_prompt=PROMPTS.get(self.profile))
-        raw = " ".join(s.text.strip() for s in segments).strip()
+        raw, where = None, "offline"
+        if ONLINE:
+            try:
+                raw, where = transcribe_online(audio, self.profile), "online"
+            except Exception as e:
+                print(f"online failed, using offline: {e}", file=sys.stderr, flush=True)
+        if raw is None:
+            model = self._load(self.profile)
+            segments, _ = model.transcribe(audio, language=PROFILES[self.profile][1], beam_size=5,
+                                           vad_filter=True, condition_on_previous_text=False,
+                                           without_timestamps=True, initial_prompt=PROMPTS.get(self.profile))
+            raw = " ".join(s.text.strip() for s in segments).strip()
         # drop stray vowel signs / marks the model sometimes emits at the very start
         import unicodedata
         while raw and unicodedata.category(raw[0]).startswith("M"):
             raw = raw[1:].lstrip()
-        print(f"raw [{self.profile}] ({time.time() - t0:.1f}s): {raw}", flush=True)
+        print(f"raw [{self.profile}, {where}] ({time.time() - t0:.1f}s): {raw}", flush=True)
         text = raw
-        uses_correction = CORRECT == "claude" or (CORRECT == "auto" and os.environ.get("ANTHROPIC_API_KEY")) \
-            or CORRECT == "ollama"
-        if self.profile == "bn" and not uses_correction:
+        already_punctuated = any(c in raw for c in "।?!,.")
+        if self.profile == "bn" and CORRECT != "ollama" and not already_punctuated:
             t1 = time.time()
             text = punctuate(raw)
             print(f"punctuated ({time.time() - t1:.1f}s): {text}", flush=True)
