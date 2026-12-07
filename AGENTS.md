@@ -17,6 +17,9 @@ problems with the table at the bottom. Explain things simply: the user may not b
 
 ## 1. Check the computer
 
+Minimum: Ubuntu 24.04+/Debian 13+ 64-bit (x86_64), 4 CPU cores, 4 GB RAM, 2 GB free disk, a microphone.
+Bangla punctuation: 8 GB RAM (qwen3.5:4b) or 14 GB+ (qwen3.5:9b), plus 4–7 GB disk.
+
 ```bash
 cat /etc/os-release | head -2          # want Ubuntu 24.04+ or Debian 13+
 echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP   # wayland/x11, GNOME is best supported
