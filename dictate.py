@@ -181,6 +181,29 @@ def transcribe_online(audio, profile):
 
 
 # ---------------------------------------------------------------- typing
+SESSION_KEYS = ("XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY")
+
+
+def refresh_session_env():
+    """The service may start before the desktop has published DISPLAY / WAYLAND_DISPLAY
+    (e.g. right after boot). Read them from systemd's user environment when typing."""
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
+        return
+    try:
+        out = subprocess.run(["systemctl", "--user", "show-environment"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return
+    for line in out.splitlines():
+        k, _, v = line.partition("=")
+        if k in SESSION_KEYS and v:
+            os.environ[k] = v
+
+
+def is_wayland():
+    return os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
 def paste_text(text):
     """For non-English script: put text on the clipboard, then press Ctrl+V."""
     helper = subprocess.Popen(["/usr/bin/python3", os.path.join(HERE, "clip_set.py"), "30"],
@@ -188,7 +211,7 @@ def paste_text(text):
     helper.stdin.write(text.encode())
     helper.stdin.close()
     time.sleep(0.4)  # let the clipboard owner come up
-    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+    if is_wayland():
         subprocess.run(["ydotool", "key", "29:1", "47:1", "47:0", "29:0"], check=False)  # Ctrl+V
     else:
         subprocess.run(["xdotool", "key", "ctrl+v"], check=False)
@@ -197,9 +220,10 @@ def paste_text(text):
 def type_text(text):
     if not text:
         return
+    refresh_session_env()
     if not text.isascii():
         paste_text(text)
-    elif os.environ.get("XDG_SESSION_TYPE") == "wayland":
+    elif is_wayland():
         subprocess.run(["ydotool", "type", "--key-delay", "3", "--", text], check=False)
     else:
         subprocess.run(["xdotool", "type", "--delay", "3", "--", text], check=False)

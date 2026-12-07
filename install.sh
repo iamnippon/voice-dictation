@@ -136,6 +136,7 @@ cat > ~/.config/systemd/user/dictate.service <<EOF
 [Unit]
 Description=Hotkey voice dictation
 After=graphical-session.target ydotool.service
+PartOf=graphical-session.target
 
 [Service]
 ExecStart="$PY" "$DIR/dictate.py" daemon
@@ -143,9 +144,10 @@ EnvironmentFile=-%h/.config/dictate.env
 Restart=on-failure
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 EOF
 systemctl --user daemon-reload
+systemctl --user disable dictate.service >/dev/null 2>&1 || true   # drop an old default.target link
 systemctl --user enable dictate.service
 systemctl --user restart dictate.service
 echo "The first start downloads the speech models (about 1 GB); watch with:"
