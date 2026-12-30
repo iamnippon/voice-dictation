@@ -121,11 +121,12 @@ Edit `~/.config/dictate.env`, then run `systemctl --user restart dictate`:
 | `GROQ_API_KEY` | (empty) | Your free key; turns on online mode |
 | `DICTATE_MODE` | `auto` | `auto`, `online` or `offline` |
 | `DICTATE_MODEL` | `small.en` | Offline English model (`base.en` is faster, `medium.en` more accurate) |
+| `DICTATE_BN_ENGINE` | `whisper` | Offline Bangla engine: `whisper` (fine-tuned medium) or `tinyasr` (Telegram TinyASR, 36 MB, about 25x faster; run `.venv/bin/pip install tinyasr`, needs internet once) |
 | `DICTATE_PUNCTUATE_BN` | `ollama` | `none` turns off Bangla punctuation (about 2–4 s faster) |
 | `DICTATE_OLLAMA_MODEL` | `qwen3.5:2b` | Local AI for punctuation. `qwen3.5:4b`/`9b` are a bit better but 2–3x slower |
 | `DICTATE_THREADS` | `4` | CPU threads; use your number of *physical* cores |
 
-**How it works:** a small background program (`dictate.py`) keeps the speech models ready. The first press records the microphone and the second stops it. The recording is turned into text by [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on your computer (English: Whisper small.en; Bangla: a Whisper model fine-tuned on Bangla from the BengaliAI speech competition), or by Groq's free Whisper large-v3 online. Bangla then gets punctuation from a local Ollama model, which may only add punctuation, never change your words.
+**How it works:** a small background program (`dictate.py`) keeps the speech models ready. The first press records the microphone and the second stops it. The recording is turned into text by [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on your computer (English: Whisper small.en; Bangla: a Whisper model fine-tuned on Bangla from the BengaliAI speech competition, or Telegram's TinyASR when `DICTATE_BN_ENGINE=tinyasr`), or by Groq's free Whisper large-v3 online. Bangla then gets punctuation from a local Ollama model, which may only add punctuation, never change your words.
 </details>
 
 ## License

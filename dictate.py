@@ -11,6 +11,7 @@ Bind the toggle commands to keyboard shortcuts (see install.sh).
 The text goes into whatever window/field currently has the cursor.
 """
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -33,6 +34,8 @@ CORRECT = os.environ.get("DICTATE_CORRECT", "none")
 OLLAMA_MODEL = os.environ.get("DICTATE_OLLAMA_MODEL", "qwen3.5:2b")
 # Bangla model writes no punctuation: add it with a local Ollama model ("none" to turn off)
 PUNCTUATE_BN = os.environ.get("DICTATE_PUNCTUATE_BN", "ollama")
+# Offline Bangla engine: "whisper" (fine-tuned medium) or "tinyasr" (Telegram TinyASR, ~36 MB)
+BN_ENGINE = os.environ.get("DICTATE_BN_ENGINE", "whisper")
 OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
 # A punctuated example nudges Whisper to write full sentences.
 PROMPTS = {
@@ -252,6 +255,7 @@ def save_last(audio):
 class Dictation:
     def __init__(self):
         self.models = {}
+        self.engines = {}
         self.lock = threading.Lock()
         self.stream = None
         self.chunks = []
@@ -265,14 +269,37 @@ class Dictation:
 
     def _load(self, profile):
         if profile not in self.models:
+            threads = int(os.environ.get("DICTATE_THREADS", "4"))  # 4 = real cores; 8 was slower
+            if profile == "bn" and BN_ENGINE == "tinyasr":
+                try:
+                    import tinyasr
+
+                    print("loading [bn] model 'tinyasr:bn' ...", flush=True)
+                    self.models[profile] = tinyasr.Model("bn", threads=threads)
+                    self.engines[profile] = "tinyasr"
+                    print("[bn] tinyasr model ready", flush=True)
+                    return self.models[profile]
+                except Exception as e:
+                    print(f"tinyasr failed ({e}); falling back to whisper", file=sys.stderr, flush=True)
+                    self.models.pop(profile, None)
             from faster_whisper import WhisperModel
 
             name = PROFILES[profile][0]
             print(f"loading [{profile}] model '{name}' ...", flush=True)
             self.models[profile] = WhisperModel(name, device="cpu", compute_type="int8",
-                                                 cpu_threads=int(os.environ.get("DICTATE_THREADS", "4")))  # 4 = real cores; 8 was slower
+                                                cpu_threads=threads)
             print(f"[{profile}] model ready", flush=True)
         return self.models[profile]
+
+    def _transcribe_offline(self, audio, profile):
+        model = self._load(profile)
+        if self.engines.get(profile) == "tinyasr":
+            path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dictate-last.wav")
+            return model.transcribe(path, language="bn").text.strip()
+        segments, _ = model.transcribe(audio, language=PROFILES[profile][1], beam_size=5,
+                                       vad_filter=True, condition_on_previous_text=False,
+                                       without_timestamps=True, initial_prompt=PROMPTS.get(profile))
+        return " ".join(s.text.strip() for s in segments).strip()
 
     def _callback(self, indata, frames, t, status):
         self.chunks.append(indata[:, 0].copy())
@@ -314,16 +341,29 @@ class Dictation:
             except Exception as e:
                 print(f"online failed, using offline: {e}", file=sys.stderr, flush=True)
         if raw is None:
-            model = self._load(self.profile)
-            segments, _ = model.transcribe(audio, language=PROFILES[self.profile][1], beam_size=5,
-                                           vad_filter=True, condition_on_previous_text=False,
-                                           without_timestamps=True, initial_prompt=PROMPTS.get(self.profile))
-            raw = " ".join(s.text.strip() for s in segments).strip()
+            raw = self._transcribe_offline(audio, self.profile)
         # drop stray vowel signs / marks the model sometimes emits at the very start
         import unicodedata
         while raw and unicodedata.category(raw[0]).startswith("M"):
             raw = raw[1:].lstrip()
+
+        # clipping warning (peaks at full scale → distorted audio → worse recognition)
+        try:
+            peak = float(np.abs(audio).max())
+            if peak > 0.97:  # > -0.3 dBFS on int16 scale
+                notify("⚠️ Audio clipping detected — lower mic gain for better accuracy", urgent=False)
+        except Exception:
+            pass
+
         print(f"raw [{self.profile}, {where}] ({time.time() - t0:.1f}s): {raw}", flush=True)
+
+        # clean Bangla punctuation artifacts (TinyASR may emit "।." fused)
+        if self.profile == "bn":
+            raw = re.sub(r'।\.+', '। ', raw)
+            raw = re.sub(r'\.।+', '।', raw)
+            raw = re.sub(r'([।?!])([^\s])', r'\1 \2', raw)  # ensure space after sentence end
+            raw = re.sub(r'\s+', ' ', raw).strip()
+
         text = raw
         already_punctuated = any(c in raw for c in "।?!,.")
         if self.profile == "bn" and CORRECT != "ollama" and not already_punctuated:
