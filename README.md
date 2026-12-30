@@ -10,6 +10,18 @@
 
 ---
 
+## ✨ What's new
+
+- **Telegram TinyASR for Bangla** — optional offline engine (`DICTATE_BN_ENGINE=tinyasr`).
+  A 36 MB model that is **~25× faster** than the Whisper Bangla model
+  (0.3 s vs 6.5 s for an 8-second sentence), with the same accuracy and automatic `।` punctuation.
+  Install once with `.venv/bin/pip install tinyasr`; it falls back to Whisper if loading fails.
+- **Bangla output cleanup** — removes fused punctuation such as `।.` and fixes spacing after `।`.
+- **Clipping warning** — if the microphone input is too loud (peaks at full scale), a notification
+  tells you to lower the mic gain; clean audio means fewer wrong words for both models.
+
+---
+
 ## 1. Will it work on my computer?
 
 | | Minimum | Recommended |
@@ -26,7 +38,7 @@ How fast it is on an ordinary laptop (Intel Core i5-1035G1, no graphics card):
 | Hotkey | Language | Offline | Online (free key) |
 |---|---|---|---|
 | <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | English | ~2 seconds | ~1 second* |
-| <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> | বাংলা | ~10 seconds | ~1–2 seconds* |
+| <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> | বাংলা | ~1 second with TinyASR (~10 seconds with Whisper) | ~1–2 seconds* |
 
 <sub>The <kbd>Super</kbd> key is the Windows-logo key. \*Online times are estimates.</sub>
 
